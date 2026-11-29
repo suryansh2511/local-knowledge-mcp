@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+
+# Keep personal documents and the local vector index out of source control.
+data/docs/*
+!data/docs/.gitkeep
+data/chroma/
+
+.env
+.DS_Store

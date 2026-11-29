@@ -1,0 +1,15 @@
+{
+  "servers": {
+    "local-knowledge-mcp": {
+      "type": "stdio",
+      "command": "/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp/.venv/bin/python",
+      "args": ["-m", "src.mcp_server"],
+      "env": {
+        "PYTHONPATH": "/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp",
+        "OLLAMA_HOST": "http://127.0.0.1:11434",
+        "RAG_DOCS_DIR": "/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp/data/docs",
+        "RAG_CHROMA_DIR": "/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp/data/chroma"
+      }
+    }
+  }
+}
