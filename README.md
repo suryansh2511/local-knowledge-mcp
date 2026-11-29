@@ -1,8 +1,10 @@
 # Local Knowledge MCP
 
-A fully local multi-format document retrieval and question-answering service.
-Ollama creates both embeddings and answers, ChromaDB persists vectors on disk,
-and an official Python MCP SDK server exposes search and Q&A over stdio.
+A local-first, multi-format document retrieval and question-answering service.
+Ollama creates embeddings and answers, ChromaDB persists vectors on disk, and
+the browser UI and MCP server expose search and Q&A. Browser and MCP Q&A also
+use external web-search providers; search queries leave the machine, but
+uploaded document contents are not sent to those providers.
 
 ## What is implemented
 
@@ -26,56 +28,106 @@ below.
 
 ## Step 1: Install prerequisites and Python dependencies
 
-- macOS with Python 3.11+ and Ollama installed.
-- Tesseract installed for OCR of image files (`brew install tesseract`).
-- The configured chat model is `llama3.1:8b` (chosen for 16 GB RAM);
-  embeddings use `nomic-embed-text`.
-- About 5 GB of model storage for the chat model plus embedding model storage.
+Clone or download the project, then open a terminal in its root directory
+(the folder containing `requirements.txt`, `src/`, and `data/`). All relative
+commands below assume that directory.
 
-Run these commands from the project root. Skip installation commands for tools
-that are already installed:
+The setup supports macOS, Linux, and Windows:
+
+- Python 3.11 or newer.
+- [Ollama](https://ollama.com/download), for local embeddings and answer
+  generation.
+- Tesseract OCR, only if you plan to index images. Scanned PDFs need a separate
+  OCR conversion before ingestion.
+- Docker Desktop or Docker Engine, only for the optional Docker setup.
+
+Install Python, Ollama, and (optionally) Tesseract using the installer or
+package manager for your operating system. Python installers are available
+from [python.org](https://www.python.org/downloads/), Ollama from its
+[download page](https://ollama.com/download), and Tesseract's platform-specific
+instructions from its [installation guide](https://tesseract-ocr.github.io/tessdoc/Installation.html).
+For example:
+
+| Operating system | Python and optional Tesseract |
+|---|---|
+| macOS | `brew install python@3.11 tesseract` |
+| Debian/Ubuntu Linux | `sudo apt install python3.11 python3.11-venv tesseract-ocr` |
+| Windows | Install Python 3.11+ and Tesseract using their Windows installers |
+
+Install Ollama from its [download page](https://ollama.com/download) on any
+supported operating system. If its service does not start automatically, start
+it using the operating system's app/service controls or run `ollama serve` in a
+separate terminal.
+
+From the project root, create and activate a virtual environment. Choose the
+commands for your shell:
+
+**macOS / Linux (bash or zsh):**
 
 ```bash
-brew install python@3.11
-brew install --cask ollama
-brew install tesseract
-
-python3.11 -m venv .venv
-.venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install -r requirements.txt
+python3 -m venv .venv
+source .venv/bin/activate
 ```
 
-If `.venv` already exists, reuse it and skip the virtual-environment creation
-command.
+**Windows (PowerShell):**
+
+```powershell
+py -3 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+```
+
+Verify that the active interpreter is Python 3.11 or newer before installing
+dependencies:
+
+```text
+python --version
+```
+
+If PowerShell prevents activation, skip it and use
+`.venv\Scripts\python.exe` instead of `python` for the commands below.
+
+With the virtual environment active, install the Python dependencies:
+
+```text
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+```
+
+Repeat the activation command whenever opening a new terminal. After
+activation, the remaining `python` commands in this guide use the project's
+virtual environment on all three operating systems. If multiple Python
+versions are installed, choose a specific interpreter (for example,
+`python3.11` or `py -3.11`) when creating the environment.
 
 The official `mcp` SDK is pinned to **1.30.0** because the requested
 `mcp.server.fastmcp.FastMCP` API is part of its maintained v1 line; SDK v2
 renamed that API to `MCPServer`. No LangChain wrappers or deprecated
 `RetrievalQA`/`persist()` APIs are used.
 
-Start Ollama, download both models once, and verify connectivity, model
-availability, and a real embedding response:
+Download both models once and verify connectivity, model availability, and a
+real embedding response:
 
 ```bash
-open -a Ollama
 ollama pull llama3.1:8b
 ollama pull nomic-embed-text
-.venv/bin/python check_environment.py
+python check_environment.py
 ```
 
 Expected: Python 3.11+, Ollama responding at `http://127.0.0.1:11434`, both
 models installed, and a 768-dimensional embedding. If Ollama is unreachable,
-open the Ollama app. If a model is missing, repeat its `ollama pull` command.
+start its app/service (or run `ollama serve`). If a model is missing, repeat
+its `ollama pull` command.
 
-The default absolute paths are derived from this project directory:
+Default data paths are derived from the project directory, not from a
+developer-specific home folder:
 
 - Documents: `<project>/data/docs`
 - Persistent ChromaDB: `<project>/data/chroma`
 
-`RAG_DOCS_DIR` and `RAG_CHROMA_DIR` can override these paths; values are
-expanded and resolved to absolute paths. Model, Ollama host, chunk, collection,
-and logging settings are centralized in `src/config.py` and may be overridden
-with environment variables described in that file.
+`RAG_DOCS_DIR` and `RAG_CHROMA_DIR` can override these defaults. Override
+values may be absolute paths or paths relative to the process working
+directory. Model, Ollama host, chunk, collection, and logging settings are
+centralized in `src/config.py`.
 
 ## Step 2: Add documents and build the index
 
@@ -85,16 +137,18 @@ VTT/SRT, common source-code extensions, and BMP/GIF/JPEG/PNG/TIFF/WebP images.
 DOCX paragraphs and tables, PPTX slide text/tables, spreadsheet cells, visible
 HTML, email headers and text bodies, transcript captions, and source code are
 extracted to text. PPTX slide and spreadsheet sheet labels are retained as
-source locations. Image OCR uses Tesseract; install it on macOS with
-`brew install tesseract`. Scanned PDFs still need a separate OCR conversion.
+source locations. Image OCR uses Tesseract. Install it with your operating
+system's package manager or installer as described in the
+[Tesseract installation guide](https://tesseract-ocr.github.io/tessdoc/Installation.html).
+Scanned PDFs still need a separate OCR conversion.
 
 Legacy `.doc`, `.ppt`, `.xls`, and Outlook `.msg` are not supported. EML
 attachments are not recursively indexed, spreadsheet formulas are not
 evaluated, and source code must be UTF-8.
 
 ```bash
-.venv/bin/python -m src.ingest
-.venv/bin/python -m src.retriever "What does the document say about backups?"
+python -m src.ingest
+python -m src.retriever "What does the document say about backups?"
 ```
 
 Re-running ingestion updates unchanged chunk IDs rather than duplicating them.
@@ -108,7 +162,7 @@ Scanned PDFs need OCR conversion before ingestion; image OCR is included.
 Start the local browser interface:
 
 ```bash
-.venv/bin/python -m src.web_ui
+python -m src.web_ui
 ```
 
 Open [http://127.0.0.1:8000](http://127.0.0.1:8000) to upload up to ten
@@ -138,46 +192,38 @@ The server uses stdio, so MCP protocol messages are written to stdout and
 structured application logs go to stderr. Start it manually with:
 
 ```bash
-.venv/bin/python -m src.mcp_server
+python -m src.mcp_server
 ```
 
 This command waits for MCP protocol input; it is not an interactive chat
 prompt. Stop it with `Ctrl+C`.
 
 Use **MCP Inspector** first to see the registered tools. The Inspector currently
-requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+; `npx` downloads the Inspector
-package on first use. Run these commands from the project root:
+requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+. Install Node.js from
+[nodejs.org](https://nodejs.org/) if `node` or `npx` is unavailable; `npx`
+downloads the Inspector package on first use. With the virtual environment
+activated, run these shell-independent commands from the project root:
 
 ```bash
-PYTHONPATH="$PWD" npx -y @modelcontextprotocol/inspector --cli \
-  "$PWD/.venv/bin/python" -m src.mcp_server --method tools/list
+npx -y @modelcontextprotocol/inspector --cli python -m src.mcp_server --method tools/list
 ```
 
 Try listing indexed documents:
 
 ```bash
-PYTHONPATH="$PWD" npx -y @modelcontextprotocol/inspector --cli \
-  "$PWD/.venv/bin/python" -m src.mcp_server \
-  --method tools/call --tool-name list_sources
+npx -y @modelcontextprotocol/inspector --cli python -m src.mcp_server --method tools/call --tool-name list_sources
 ```
 
 Try local document search:
 
 ```bash
-PYTHONPATH="$PWD" npx -y @modelcontextprotocol/inspector --cli \
-  "$PWD/.venv/bin/python" -m src.mcp_server \
-  --method tools/call --tool-name search_documents \
-  --tool-arg 'query=What do the documents say about backups?' \
-  --tool-arg top_k=5
+npx -y @modelcontextprotocol/inspector --cli python -m src.mcp_server --method tools/call --tool-name search_documents --tool-arg "query=What do the documents say about backups?" --tool-arg top_k=5
 ```
 
 Try grounded Q&A with web fallback:
 
 ```bash
-PYTHONPATH="$PWD" npx -y @modelcontextprotocol/inspector --cli \
-  "$PWD/.venv/bin/python" -m src.mcp_server \
-  --method tools/call --tool-name ask_documents \
-  --tool-arg 'question=What do the documents say about backups?'
+npx -y @modelcontextprotocol/inspector --cli python -m src.mcp_server --method tools/call --tool-name ask_documents --tool-arg "question=What do the documents say about backups?"
 ```
 
 For a stdio client configuration, set `PYTHONPATH` to the project root so
@@ -191,22 +237,25 @@ providers; uploaded documents remain local. `search_documents` is local-only.
 
 ### Claude Desktop or Cursor
 
-Replace `/absolute/path/to/local-knowledge-mcp` below with the project root
-(the output of `pwd`). Add this entry to `mcpServers` in Claude Desktop's
-`~/Library/Application Support/Claude/claude_desktop_config.json` or Cursor's
-`~/.cursor/mcp.json`. Preserve any existing servers:
+Open the MCP configuration editor from the client settings. In Claude Desktop,
+use **Settings > Developer > Edit Config**. In Cursor, use **Settings >
+MCP** or a workspace `.cursor/mcp.json`. Preserve any existing server entries.
+
+Before using the template, replace `<VENV_PYTHON>` with the absolute path to the
+virtual environment's Python executable and `<PROJECT_ROOT>` with this
+project's absolute path. Use forward slashes in Windows paths:
+
+- macOS/Linux: `<PROJECT_ROOT>/.venv/bin/python`
+- Windows: `<PROJECT_ROOT>/.venv/Scripts/python.exe`
 
 ```json
 {
   "mcpServers": {
     "local-knowledge-mcp": {
-      "command": "/absolute/path/to/local-knowledge-mcp/.venv/bin/python",
+      "command": "<VENV_PYTHON>",
       "args": ["-m", "src.mcp_server"],
       "env": {
-        "PYTHONPATH": "/absolute/path/to/local-knowledge-mcp",
-        "OLLAMA_HOST": "http://127.0.0.1:11434",
-        "RAG_DOCS_DIR": "/absolute/path/to/local-knowledge-mcp/data/docs",
-        "RAG_CHROMA_DIR": "/absolute/path/to/local-knowledge-mcp/data/chroma"
+        "PYTHONPATH": "<PROJECT_ROOT>"
       }
     }
   }
@@ -218,7 +267,9 @@ Restart the client after saving the configuration.
 ### VS Code
 
 Create `.vscode/mcp.json` in this workspace. VS Code uses `servers` and
-requires `"type": "stdio"`:
+requires `"type": "stdio"`. Set `command` to the virtual environment's Python
+path for your operating system: `${workspaceFolder}/.venv/bin/python` on
+macOS/Linux or `${workspaceFolder}/.venv/Scripts/python.exe` on Windows.
 
 ```json
 {
@@ -228,15 +279,15 @@ requires `"type": "stdio"`:
       "command": "${workspaceFolder}/.venv/bin/python",
       "args": ["-m", "src.mcp_server"],
       "env": {
-        "PYTHONPATH": "${workspaceFolder}",
-        "OLLAMA_HOST": "http://127.0.0.1:11434",
-        "RAG_DOCS_DIR": "${workspaceFolder}/data/docs",
-        "RAG_CHROMA_DIR": "${workspaceFolder}/data/chroma"
+        "PYTHONPATH": "${workspaceFolder}"
       }
     }
   }
 }
 ```
+
+For Windows, replace the `command` value with
+`${workspaceFolder}/.venv/Scripts/python.exe`.
 
 Use the MCP server controls in VS Code to start the server and list its tools.
 
@@ -258,7 +309,7 @@ Use ten questions spanning your real documents for a useful initial check.
 Then run:
 
 ```bash
-.venv/bin/python -m src.eval
+python -m src.eval
 ```
 
 - **Hit-rate@5** is the fraction of questions where at least one expected
@@ -275,7 +326,7 @@ the model or chunk settings.
 ### Tests and observability
 
 ```bash
-.venv/bin/python -m pytest -q
+python -m pytest -q
 ```
 
 Tests use a temporary ChromaDB and deterministic fake embeddings, so they do
@@ -286,8 +337,9 @@ failed stage instead of returning a fabricated answer.
 
 ## Optional: Docker Compose
 
-Docker Desktop is needed for this optional setup. It runs the app and Ollama
-with persistent model/index volumes:
+Docker Desktop (macOS/Windows) or Docker Engine with the Compose plugin (Linux)
+is needed for this optional setup. It runs the app and Ollama with persistent
+model/index volumes:
 
 ```bash
 docker compose build
@@ -303,40 +355,37 @@ kept in a named volume. To launch the stdio MCP server in a container, run
 `docker compose run --rm -T app` and configure the MCP client to launch that
 Docker Compose command instead of the host virtualenv Python.
 
-On macOS, native Ollama can use Apple Metal, while Ollama inside a Linux
-container generally runs without Metal acceleration. Use the native app for
-the best local Mac inference performance. The Compose version is useful for
-reproducibility and as a starting point for Linux hosts.
+Containerized Ollama may not use host GPU acceleration unless the host and
+container runtime are configured for it. Native Ollama may provide better
+performance on some systems; Compose is useful for reproducible setup across
+platforms.
 
 ## Troubleshooting
 
-- **Ollama connection refused:** start it with `open -a Ollama`, then rerun
-  `.venv/bin/python check_environment.py`.
+- **Ollama connection refused:** start the Ollama app/service, or run
+  `ollama serve` in a separate terminal, then rerun
+  `python check_environment.py` from the activated environment.
 - **Model missing:** run `ollama pull llama3.1:8b` or
   `ollama pull nomic-embed-text`.
 - **No documents indexed:** add a supported file to `data/docs/` and run
-  `.venv/bin/python -m src.ingest`.
-- **Image OCR fails:** install Tesseract with `brew install tesseract`, then
-  retry ingestion. For Docker, rebuild the image.
+  `python -m src.ingest` from the activated environment.
+- **Image OCR fails:** install Tesseract using your OS package manager or
+  installer, then retry ingestion. For Docker, rebuild the image.
 - **`No module named src`:** run commands from the project root or set
   `PYTHONPATH` to the project root as shown in the MCP client configuration.
 - **Evaluation says there are no cases:** add document-grounded entries to
   `eval/gold_qa.json`; the empty initial file is intentional.
 - **Docker command unavailable or daemon stopped:** install/start Docker
-  Desktop, or use the native macOS setup.
+  Desktop/Engine, or use the native setup for your operating system.
 
 ## Stop services safely
 
 1. Stop the MCP server from the client controls. For a manually started MCP
    server or browser UI, press `Ctrl+C` in its terminal.
-2. If you started Ollama from the macOS app and no longer need it, quit Ollama
-   from its menu. Check whether it is still serving requests with:
-
-   ```bash
-   curl --fail --silent http://127.0.0.1:11434/api/version
-   ```
-
-   A failed connection is expected after Ollama is closed.
+2. Stop Ollama using your operating system's app/service controls. If you
+   started it manually with `ollama serve`, stop that terminal process with
+   `Ctrl+C`. You can verify the service status by opening
+   `http://127.0.0.1:11434/api/version` in a browser.
 3. If you used Docker Compose, stop the project containers while preserving
    documents, the index, and downloaded models:
 
