@@ -74,6 +74,40 @@ class IngestResult:
     stale_chunks_removed: int
 
 
+def remove_missing_source_chunks(
+    docs_dir: Path | None = None,
+    collection: Collection | None = None,
+) -> int:
+    root = (docs_dir if docs_dir is not None else DOCS_DIR).expanduser().resolve()
+    if not root.is_dir():
+        raise FileNotFoundError(f"Document directory does not exist: {root}")
+
+    current_files = {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*")
+        if path.is_file() and path.suffix.lower() in SUPPORTED_EXTENSIONS
+    }
+    target_collection = collection or get_collection()
+    existing = target_collection.get(include=["metadatas"])
+    stale_ids = [
+        record_id
+        for record_id, metadata in zip(
+            existing["ids"],
+            existing["metadatas"] or [],
+        )
+        if metadata
+        and isinstance(metadata.get("filename"), str)
+        and metadata["filename"] not in current_files
+    ]
+    if stale_ids:
+        target_collection.delete(ids=sorted(stale_ids))
+        logger.info(
+            "stale_source_chunks_removed",
+            extra={"chunks_removed": len(stale_ids)},
+        )
+    return len(stale_ids)
+
+
 def chunk_text(
     text: str,
     chunk_size: int = CHUNK_SIZE,

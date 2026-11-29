@@ -63,7 +63,7 @@ def generate_chat(
         response: ChatResponse = _client.chat(
             model=CHAT_MODEL,
             messages=list(messages),
-            options={"temperature": 0.1},
+            options={"temperature": 0.1, "num_predict": -1},
         )
     except (ConnectionError, httpx.HTTPError, ollama.ResponseError) as error:
         log_error(request_id=request_id, stage="generate", error=error)

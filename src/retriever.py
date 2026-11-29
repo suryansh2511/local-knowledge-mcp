@@ -7,11 +7,13 @@ import json
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from time import perf_counter
 
 from chromadb.api.models.Collection import Collection
 
-from src.config import DEFAULT_TOP_K, MAX_TOP_K
+from src.config import DEFAULT_TOP_K, DOCS_DIR, MAX_TOP_K
+from src.ingest import remove_missing_source_chunks
 from src.observability import log_stage, new_request_id
 from src.ollama_service import embed_texts
 from src.vector_store import get_collection
@@ -69,6 +71,8 @@ def retrieve(
 
     operation_id = request_id or new_request_id()
     target_collection = collection or get_collection()
+    if collection is None:
+        remove_missing_source_chunks(collection=target_collection)
     count = target_collection.count()
     if count == 0:
         log_stage(request_id=operation_id, stage="retrieve", duration_ms=0, count=0)
@@ -116,9 +120,14 @@ def retrieve(
     return results
 
 
-def list_indexed_sources() -> list[dict[str, object]]:
-    collection = get_collection()
-    records = collection.get(include=["metadatas"])
+def list_indexed_sources(
+    *,
+    docs_dir: Path = DOCS_DIR,
+    collection: Collection | None = None,
+) -> list[dict[str, object]]:
+    target_collection = collection or get_collection()
+    remove_missing_source_chunks(docs_dir=docs_dir, collection=target_collection)
+    records = target_collection.get(include=["metadatas"])
     chunk_counts: dict[str, int] = {}
     source_pages: dict[str, set[int]] = {}
     source_locations: dict[str, set[str]] = {}

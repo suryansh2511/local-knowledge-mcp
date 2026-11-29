@@ -11,7 +11,11 @@ from src.retriever import RetrievedChunk, list_indexed_sources, retrieve
 
 mcp = FastMCP(
     "local-knowledge-mcp",
-    instructions="Search and answer questions using the user's locally indexed knowledge sources.",
+    instructions=(
+        "Search local documents and answer questions using local documents plus "
+        "web search. Prefer matching local evidence; use web results when local "
+        "documents do not answer the question."
+    ),
     json_response=True,
 )
 
@@ -41,8 +45,8 @@ def search_documents(query: str, top_k: int = DEFAULT_TOP_K) -> dict[str, object
 
 @mcp.tool()
 def ask_documents(question: str) -> dict[str, object]:
-    """Answer from indexed documents only and return the cited source filenames/pages."""
-    return answer_question(question)
+    """Answer with indexed-document evidence and web search when relevant."""
+    return answer_question(question, include_web=True)
 
 
 @mcp.tool()

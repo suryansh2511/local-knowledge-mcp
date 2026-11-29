@@ -11,18 +11,20 @@ and an official Python MCP SDK server exposes search and Q&A over stdio.
 - 800-character chunks with 100-character overlap and source-location metadata.
 - PDF page and relative filename metadata; Markdown is marked as page `n/a`.
 - Persistent ChromaDB storage, deterministic chunk IDs, upserts, and stale-chunk
-  cleanup on re-ingestion.
-- Local semantic search and a citation-constrained Ollama answer prompt.
+  cleanup when files are removed from the documents directory.
+- Local semantic search and citation-constrained Ollama answers with web search
+  for chat questions.
 - FastMCP tools: `search_documents`, `ask_documents`, and `list_sources`.
 - A retrieval evaluation harness for hit-rate@5 and MRR, plus focused tests.
 - JSON logs to stderr with request IDs and embed/retrieve/generate latency.
 
-The workspace starts with an empty `data/docs/`. Since no private documents
-were provided, `eval/gold_qa.json` is intentionally `[]`: inventing ten
-document-based questions would produce misleading evaluation scores. Add your
-documents and then create a ten-question gold set using the schema below.
+`data/docs/` contains sample documents for trying the app. Since no
+project-specific documents were provided, `eval/gold_qa.json` is intentionally
+`[]`: inventing document-based evaluation questions would produce misleading
+scores. Add your own documents and then create a gold set using the schema
+below.
 
-## Requirements and local setup
+## Step 1: Install prerequisites and Python dependencies
 
 - macOS with Python 3.11+ and Ollama installed.
 - Tesseract installed for OCR of image files (`brew install tesseract`).
@@ -30,31 +32,40 @@ documents and then create a ten-question gold set using the schema below.
   embeddings use `nomic-embed-text`.
 - About 5 GB of model storage for the chat model plus embedding model storage.
 
+Run these commands from the project root. Skip installation commands for tools
+that are already installed:
+
 ```bash
 brew install python@3.11
 brew install --cask ollama
 brew install tesseract
-open -a Ollama
-
-ollama pull llama3.1:8b
-ollama pull nomic-embed-text
 
 python3.11 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+.venv/bin/python -m pip install --upgrade pip
+.venv/bin/python -m pip install -r requirements.txt
 ```
+
+If `.venv` already exists, reuse it and skip the virtual-environment creation
+command.
 
 The official `mcp` SDK is pinned to **1.30.0** because the requested
 `mcp.server.fastmcp.FastMCP` API is part of its maintained v1 line; SDK v2
 renamed that API to `MCPServer`. No LangChain wrappers or deprecated
 `RetrievalQA`/`persist()` APIs are used.
 
-Check Ollama connectivity, both models, and a real embedding response:
+Start Ollama, download both models once, and verify connectivity, model
+availability, and a real embedding response:
 
 ```bash
+open -a Ollama
+ollama pull llama3.1:8b
+ollama pull nomic-embed-text
 .venv/bin/python check_environment.py
 ```
+
+Expected: Python 3.11+, Ollama responding at `http://127.0.0.1:11434`, both
+models installed, and a 768-dimensional embedding. If Ollama is unreachable,
+open the Ollama app. If a model is missing, repeat its `ollama pull` command.
 
 The default absolute paths are derived from this project directory:
 
@@ -66,7 +77,7 @@ expanded and resolved to absolute paths. Model, Ollama host, chunk, collection,
 and logging settings are centralized in `src/config.py` and may be overridden
 with environment variables described in that file.
 
-## Ingest and retrieve
+## Step 2: Add documents and build the index
 
 Put supported files (including subdirectories) in `data/docs/`. Supported
 formats include PDF, Markdown and text, DOCX, HTML, PPTX, XLSX/XLSM, EML,
@@ -92,7 +103,36 @@ documents have been embedded successfully. An empty directory or a collection
 of scanned PDFs fails explicitly instead of silently clearing the index.
 Scanned PDFs need OCR conversion before ingestion; image OCR is included.
 
-## MCP server and clients
+## Step 3: Run the browser UI
+
+Start the local browser interface:
+
+```bash
+.venv/bin/python -m src.web_ui
+```
+
+Open [http://127.0.0.1:8000](http://127.0.0.1:8000) to upload up to ten
+supported documents at a time (25 MB per file), index them, and ask questions
+with source citations. Each chat question also uses DDGS multi-engine web
+search and includes up to five web excerpts; web citations link to their result
+pages and are shown separately from local document citations. The query may be
+sent to multiple external search providers; uploaded documents remain local.
+The source list and retrieval reconcile the index with files on disk, so deleting
+a document removes its indexed chunks when the UI refreshes or the next question
+is asked.
+The browser chat keeps its latest four successful turns to resolve follow-up
+questions; contextualized follow-up queries may include earlier user questions
+when sent to those providers.
+For person or employment questions, results from non-official profile listings
+are treated as unverified rather than stated as confirmed facts.
+Web search requires internet access and questions cannot be answered if the
+search providers are unavailable. The UI binds to localhost; uploaded files
+are stored in `data/docs/` and indexed in the existing local ChromaDB. If an
+uploaded file has the same name as an existing one, it gets a numbered
+filename so the existing document is not overwritten. Ollama must be running
+with the configured models.
+
+## Step 4: Use the MCP server and clients
 
 The server uses stdio, so MCP protocol messages are written to stdout and
 structured application logs go to stderr. Start it manually with:
@@ -101,71 +141,97 @@ structured application logs go to stderr. Start it manually with:
 .venv/bin/python -m src.mcp_server
 ```
 
+This command waits for MCP protocol input; it is not an interactive chat
+prompt. Stop it with `Ctrl+C`.
+
 Use **MCP Inspector** first to see the registered tools. The Inspector currently
 requires Node.js 22.23.4+, 24.22.1+, or 26.12.1+; `npx` downloads the Inspector
-package on first use:
+package on first use. Run these commands from the project root:
 
 ```bash
-PYTHONPATH=/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp \
-  npx -y @modelcontextprotocol/inspector --cli \
-  /Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp/.venv/bin/python \
-  -m src.mcp_server --method tools/list
+PYTHONPATH="$PWD" npx -y @modelcontextprotocol/inspector --cli \
+  "$PWD/.venv/bin/python" -m src.mcp_server --method tools/list
 ```
 
-To try a tool call:
+Try listing indexed documents:
 
 ```bash
-PYTHONPATH=/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp \
-  npx -y @modelcontextprotocol/inspector --cli \
-  /Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp/.venv/bin/python \
-  -m src.mcp_server --method tools/call --tool-name list_sources
+PYTHONPATH="$PWD" npx -y @modelcontextprotocol/inspector --cli \
+  "$PWD/.venv/bin/python" -m src.mcp_server \
+  --method tools/call --tool-name list_sources
+```
+
+Try local document search:
+
+```bash
+PYTHONPATH="$PWD" npx -y @modelcontextprotocol/inspector --cli \
+  "$PWD/.venv/bin/python" -m src.mcp_server \
+  --method tools/call --tool-name search_documents \
+  --tool-arg 'query=What do the documents say about backups?' \
+  --tool-arg top_k=5
+```
+
+Try grounded Q&A with web fallback:
+
+```bash
+PYTHONPATH="$PWD" npx -y @modelcontextprotocol/inspector --cli \
+  "$PWD/.venv/bin/python" -m src.mcp_server \
+  --method tools/call --tool-name ask_documents \
+  --tool-arg 'question=What do the documents say about backups?'
 ```
 
 For a stdio client configuration, set `PYTHONPATH` to the project root so
 Python can resolve `src` even when the client launches the server from another
 working directory.
 
-### Claude Desktop
+The `ask_documents` tool searches the local index and the web, prioritizing
+matching document evidence and using web results when the documents do not
+answer the question. The question may be sent to multiple external search
+providers; uploaded documents remain local. `search_documents` is local-only.
 
-On macOS, edit
-`~/Library/Application Support/Claude/claude_desktop_config.json` and add the
-server entry inside `mcpServers`:
+### Claude Desktop or Cursor
+
+Replace `/absolute/path/to/local-knowledge-mcp` below with the project root
+(the output of `pwd`). Add this entry to `mcpServers` in Claude Desktop's
+`~/Library/Application Support/Claude/claude_desktop_config.json` or Cursor's
+`~/.cursor/mcp.json`. Preserve any existing servers:
 
 ```json
 {
   "mcpServers": {
     "local-knowledge-mcp": {
-      "command": "/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp/.venv/bin/python",
+      "command": "/absolute/path/to/local-knowledge-mcp/.venv/bin/python",
       "args": ["-m", "src.mcp_server"],
       "env": {
-        "PYTHONPATH": "/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp",
+        "PYTHONPATH": "/absolute/path/to/local-knowledge-mcp",
         "OLLAMA_HOST": "http://127.0.0.1:11434",
-        "RAG_DOCS_DIR": "/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp/data/docs",
-        "RAG_CHROMA_DIR": "/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp/data/chroma"
+        "RAG_DOCS_DIR": "/absolute/path/to/local-knowledge-mcp/data/docs",
+        "RAG_CHROMA_DIR": "/absolute/path/to/local-knowledge-mcp/data/chroma"
       }
     }
   }
 }
 ```
 
-Restart Claude Desktop after saving the file.
+Restart the client after saving the configuration.
 
 ### VS Code
 
-Create `.vscode/mcp.json` in this workspace:
+Create `.vscode/mcp.json` in this workspace. VS Code uses `servers` and
+requires `"type": "stdio"`:
 
 ```json
 {
   "servers": {
     "local-knowledge-mcp": {
       "type": "stdio",
-      "command": "/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp/.venv/bin/python",
+      "command": "${workspaceFolder}/.venv/bin/python",
       "args": ["-m", "src.mcp_server"],
       "env": {
-        "PYTHONPATH": "/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp",
+        "PYTHONPATH": "${workspaceFolder}",
         "OLLAMA_HOST": "http://127.0.0.1:11434",
-        "RAG_DOCS_DIR": "/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp/data/docs",
-        "RAG_CHROMA_DIR": "/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp/data/chroma"
+        "RAG_DOCS_DIR": "${workspaceFolder}/data/docs",
+        "RAG_CHROMA_DIR": "${workspaceFolder}/data/chroma"
       }
     }
   }
@@ -174,29 +240,7 @@ Create `.vscode/mcp.json` in this workspace:
 
 Use the MCP server controls in VS Code to start the server and list its tools.
 
-### Cursor
-
-Add the same server under `mcpServers` in Cursor's MCP configuration
-(`~/.cursor/mcp.json`):
-
-```json
-{
-  "mcpServers": {
-    "local-knowledge-mcp": {
-      "command": "/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp/.venv/bin/python",
-      "args": ["-m", "src.mcp_server"],
-      "env": {
-        "PYTHONPATH": "/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp",
-        "OLLAMA_HOST": "http://127.0.0.1:11434",
-        "RAG_DOCS_DIR": "/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp/data/docs",
-        "RAG_CHROMA_DIR": "/Users/suryansh2511/Downloads/Projects/local-docs-rag-mcp/data/chroma"
-      }
-    }
-  }
-}
-```
-
-## Evaluation
+## Step 5: Evaluate retrieval and run tests
 
 Add cases to `eval/gold_qa.json`. `expected_sources` must contain one or more
 filenames relative to `data/docs/`, matching the paths returned by search:
@@ -228,7 +272,7 @@ missing documents, incorrect `expected_sources`, chunking that splits useful
 context, or poor semantic retrieval. Review individual searches before changing
 the model or chunk settings.
 
-## Tests and observability
+### Tests and observability
 
 ```bash
 .venv/bin/python -m pytest -q
@@ -240,7 +284,7 @@ ID; `embed`, `retrieve`, and `generate` events include latency in milliseconds.
 If Ollama is down, the request fails with the local Ollama address and the
 failed stage instead of returning a fabricated answer.
 
-## Docker Compose
+## Optional: Docker Compose
 
 Docker Desktop is needed for this optional setup. It runs the app and Ollama
 with persistent model/index volumes:
@@ -264,7 +308,45 @@ container generally runs without Metal acceleration. Use the native app for
 the best local Mac inference performance. The Compose version is useful for
 reproducibility and as a starting point for Linux hosts.
 
-### How this maps to AWS or Azure
+## Troubleshooting
+
+- **Ollama connection refused:** start it with `open -a Ollama`, then rerun
+  `.venv/bin/python check_environment.py`.
+- **Model missing:** run `ollama pull llama3.1:8b` or
+  `ollama pull nomic-embed-text`.
+- **No documents indexed:** add a supported file to `data/docs/` and run
+  `.venv/bin/python -m src.ingest`.
+- **Image OCR fails:** install Tesseract with `brew install tesseract`, then
+  retry ingestion. For Docker, rebuild the image.
+- **`No module named src`:** run commands from the project root or set
+  `PYTHONPATH` to the project root as shown in the MCP client configuration.
+- **Evaluation says there are no cases:** add document-grounded entries to
+  `eval/gold_qa.json`; the empty initial file is intentional.
+- **Docker command unavailable or daemon stopped:** install/start Docker
+  Desktop, or use the native macOS setup.
+
+## Stop services safely
+
+1. Stop the MCP server from the client controls. For a manually started MCP
+   server or browser UI, press `Ctrl+C` in its terminal.
+2. If you started Ollama from the macOS app and no longer need it, quit Ollama
+   from its menu. Check whether it is still serving requests with:
+
+   ```bash
+   curl --fail --silent http://127.0.0.1:11434/api/version
+   ```
+
+   A failed connection is expected after Ollama is closed.
+3. If you used Docker Compose, stop the project containers while preserving
+   documents, the index, and downloaded models:
+
+   ```bash
+   docker compose down
+   ```
+4. If you activated the virtual environment manually, leave it with
+   `deactivate`.
+
+## How this maps to AWS or Azure
 
 The local boundaries already identify deployable components: ingestion/index
 building, the persistent vector database, the Ollama inference runtime, and

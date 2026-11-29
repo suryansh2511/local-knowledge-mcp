@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Ask Your Documents | Local Knowledge</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #f4f6fb;
+        color: #172033;
+        font-synthesis: none;
+      }
+      * { box-sizing: border-box; }
+      body { margin: 0; min-height: 100vh; }
+      main { width: min(1040px, calc(100% - 32px)); margin: 42px auto; }
+      header { margin-bottom: 24px; }
+      h1 { margin: 0 0 8px; font-size: clamp(1.8rem, 4vw, 2.4rem); letter-spacing: -0.04em; }
+      .subtitle { margin: 0; color: #64708a; }
+      .layout { display: grid; grid-template-columns: minmax(260px, 0.8fr) minmax(0, 1.5fr); gap: 20px; align-items: start; }
+      section { border: 1px solid #e1e6f0; border-radius: 16px; background: #fff; box-shadow: 0 8px 28px #26385c0b; }
+      .panel { padding: 22px; }
+      h2 { margin: 0 0 14px; font-size: 1.05rem; }
+      .hint { margin: -5px 0 14px; color: #68748c; font-size: 0.88rem; line-height: 1.5; }
+      input[type="file"] { width: 100%; padding: 12px; border: 1px dashed #b7c1d5; border-radius: 10px; background: #f9faff; color: #526078; }
+      button { border: 0; border-radius: 10px; background: #4359d8; color: white; padding: 11px 15px; font: inherit; font-weight: 650; cursor: pointer; }
+      button:hover { background: #3549c3; }
+      button:disabled { opacity: 0.6; cursor: wait; }
+      .upload-button { width: 100%; margin-top: 12px; }
+      #upload-status, #source-status { min-height: 22px; margin: 12px 0 0; color: #59667e; font-size: 0.9rem; }
+      #source-list { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+      #source-list li { overflow-wrap: anywhere; padding: 9px 10px; border-radius: 8px; background: #f4f6fb; font-size: 0.86rem; }
+      #source-list small { display: block; margin-top: 3px; color: #718099; }
+      .chat { display: flex; height: clamp(520px, 70vh, 760px); min-height: 520px; flex-direction: column; overflow: hidden; padding: 22px; }
+      #messages { display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 14px; overflow-y: auto; padding: 2px 2px 18px; scrollbar-gutter: stable; }
+      .empty { margin: auto; max-width: 330px; color: #7a869c; text-align: center; line-height: 1.6; }
+      .message { max-width: 88%; padding: 12px 14px; border-radius: 13px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+      .user { align-self: flex-end; background: #4359d8; color: white; }
+      .assistant { align-self: flex-start; background: #f0f3fa; }
+      .sources { margin-top: 9px; color: #65728a; font-size: 0.82rem; }
+      form.ask { display: flex; gap: 10px; border-top: 1px solid #e8ebf2; padding-top: 16px; }
+      textarea { min-height: 46px; max-height: 130px; flex: 1; resize: vertical; border: 1px solid #d5dceb; border-radius: 10px; padding: 11px 12px; font: inherit; }
+      textarea:focus, input:focus { outline: 2px solid #aebaf8; outline-offset: 1px; }
+      @media (max-width: 720px) { main { margin: 24px auto; } .layout { grid-template-columns: 1fr; } .chat { height: clamp(440px, 65vh, 600px); min-height: 440px; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Answers from your documents and the web</h1>
+        <p class="subtitle">Ask in plain language. See relevant evidence from your files and web sources, clearly cited.</p>
+      </header>
+      <div class="layout">
+        <div>
+          <section class="panel">
+            <h2>Add documents</h2>
+            <p class="hint">Choose up to 10 supported files (25 MB each). Files stay in your local documents folder.</p>
+            <form id="upload-form">
+              <input id="files" name="files" type="file" multiple required>
+              <button class="upload-button" id="upload-button" type="submit">Upload and index</button>
+            </form>
+            <p id="upload-status" role="status"></p>
+          </section>
+          <section class="panel" style="margin-top: 16px">
+            <h2>Indexed documents</h2>
+            <p id="source-status" class="hint">Loading sources…</p>
+            <ul id="source-list"></ul>
+          </section>
+        </div>
+        <section class="chat">
+          <div id="messages" aria-live="polite">
+            <p class="empty">Ask about your uploaded files or a general topic. Answers use relevant document and web evidence, with sources shown below.</p>
+          </div>
+          <form id="ask-form" class="ask">
+            <textarea id="question" name="question" placeholder="Ask a question (Enter to send, Shift+Enter for a new line)" aria-label="Question" required maxlength="5000"></textarea>
+            <button id="ask-button" type="submit">Ask</button>
+          </form>
+        </section>
+      </div>
+    </main>
+    <script>
+      const uploadForm = document.querySelector("#upload-form");
+      const uploadButton = document.querySelector("#upload-button");
+      const uploadStatus = document.querySelector("#upload-status");
+      const sourceStatus = document.querySelector("#source-status");
+      const sourceList = document.querySelector("#source-list");
+      const messages = document.querySelector("#messages");
+      const askForm = document.querySelector("#ask-form");
+      const askButton = document.querySelector("#ask-button");
+      const questionInput = document.querySelector("#question");
+      const conversationHistory = [];
+      const maxHistoryMessages = 8;
+
+      async function responseJson(response) {
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.detail || "The request failed.");
+        return body;
+      }
+
+      function renderSources(sources) {
+        sourceList.replaceChildren();
+        if (!sources.length) {
+          sourceStatus.textContent = "No indexed documents yet.";
+          return;
+        }
+        sourceStatus.textContent = `${sources.length} indexed document${sources.length === 1 ? "" : "s"}`;
+        for (const source of sources) {
+          const item = document.createElement("li");
+          item.append(document.createTextNode(source.filename));
+          const details = document.createElement("small");
+          details.textContent = `${source.chunks} chunk${source.chunks === 1 ? "" : "s"}`;
+          item.append(details);
+          sourceList.append(item);
+        }
+      }
+
+      async function refreshSources() {
+        try {
+          const { sources } = await responseJson(await fetch("/api/sources"));
+          renderSources(sources);
+        } catch (error) {
+          sourceStatus.textContent = error.message;
+        }
+      }
+
+      function addMessage(text, kind, sources = [], webSources = [], notice = "") {
+        messages.querySelector(".empty")?.remove();
+        const wrapper = document.createElement("div");
+        wrapper.className = `message ${kind}`;
+        wrapper.textContent = text;
+        if (sources.length || webSources.length || notice) {
+          const citationList = document.createElement("div");
+          citationList.className = "sources";
+          if (sources.length) {
+            const documentCitations = document.createElement("div");
+            documentCitations.textContent = `Documents: ${sources.map(source => {
+              const location = source.location || (source.page ? `p. ${source.page}` : "");
+              return location ? `${source.filename}, ${location}` : source.filename;
+            }).join("; ")}`;
+            citationList.append(documentCitations);
+          }
+          if (webSources.length) {
+            const webCitations = document.createElement("div");
+            webCitations.append(document.createTextNode("Web: "));
+            webSources.forEach((source, index) => {
+              if (index) webCitations.append(document.createTextNode("; "));
+              const link = document.createElement("a");
+              link.textContent = `[web ${source.reference}] ${source.title}`;
+              try {
+                const url = new URL(source.url);
+                if (url.protocol !== "http:" && url.protocol !== "https:") return;
+                link.href = url.href;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+                webCitations.append(link);
+              } catch {
+                webCitations.append(document.createTextNode(source.title));
+              }
+            });
+            citationList.append(webCitations);
+          }
+          if (notice) {
+            const searchNotice = document.createElement("div");
+            searchNotice.textContent = notice;
+            citationList.append(searchNotice);
+          }
+          wrapper.append(citationList);
+        }
+        messages.append(wrapper);
+        messages.scrollTop = messages.scrollHeight;
+      }
+
+      uploadForm.addEventListener("submit", async event => {
+        event.preventDefault();
+        const selected = document.querySelector("#files").files;
+        if (!selected.length) return;
+        uploadButton.disabled = true;
+        uploadStatus.textContent = "Uploading and indexing…";
+        const formData = new FormData();
+        for (const file of selected) formData.append("files", file);
+        try {
+          const result = await responseJson(await fetch("/api/upload", { method: "POST", body: formData }));
+          uploadStatus.textContent = `Indexed ${result.uploaded.join(", ")} (${result.chunks_indexed} chunks total).`;
+          renderSources(result.sources);
+          uploadForm.reset();
+        } catch (error) {
+          uploadStatus.textContent = error.message;
+        } finally {
+          uploadButton.disabled = false;
+        }
+      });
+
+      askForm.addEventListener("submit", async event => {
+        event.preventDefault();
+        if (askButton.disabled) return;
+        const question = questionInput.value.trim();
+        if (!question) return;
+        const history = conversationHistory.slice(-maxHistoryMessages);
+        addMessage(question, "user");
+        questionInput.value = "";
+        askButton.disabled = true;
+        try {
+          const result = await responseJson(await fetch("/api/ask", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ question, history })
+          }));
+          conversationHistory.push(
+            { role: "user", content: question },
+            { role: "assistant", content: result.answer }
+          );
+          if (conversationHistory.length > maxHistoryMessages) {
+            conversationHistory.splice(0, conversationHistory.length - maxHistoryMessages);
+          }
+          addMessage(
+            result.answer,
+            "assistant",
+            result.sources || [],
+            result.web_sources || [],
+            result.web_search_notice || ""
+          );
+        } catch (error) {
+          addMessage(`Couldn't answer: ${error.message}`, "assistant");
+        } finally {
+          askButton.disabled = false;
+          questionInput.focus();
+        }
+      });
+
+      questionInput.addEventListener("keydown", event => {
+        if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+        event.preventDefault();
+        askForm.requestSubmit();
+      });
+
+      refreshSources();
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") refreshSources();
+      });
+    </script>
+  </body>
+</html>

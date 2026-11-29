@@ -1,15 +1,20 @@
 # Senior/Principal AI Software Engineer Interview Guide
 
+For step-by-step installation and local setup, see [README.md](./README.md).
+
 ## 1. Project in one sentence
 
-This project is a fully local Retrieval-Augmented Generation (RAG) system that
-indexes common office, text, email, transcript, source-code, and image files,
-retrieves relevant text with ChromaDB, generates grounded answers with Ollama,
-and exposes search and Q&A tools through the Model Context Protocol (MCP).
+This project is a local-first Retrieval-Augmented Generation (RAG) system with
+a browser upload-and-chat UI and MCP tools. It indexes common office, text,
+email, transcript, source-code, and image files, retrieves relevant text with
+ChromaDB, generates grounded answers with Ollama, and can supplement document
+evidence with web search.
 
-The system is designed around privacy and reproducibility: documents,
-embeddings, model inference, and the vector index remain on the local machine
-or inside a local Docker network. It does not require an external AI API.
+Documents, embeddings, model inference, and the vector index remain on the
+local machine or inside a local Docker network. Browser Q&A also sends the
+question (which can include context from recent user turns) to external web
+search providers; uploaded document contents are not sent to those providers.
+The system does not require an external AI inference API.
 
 ## 2. Interview elevator pitch
 
@@ -17,15 +22,15 @@ or inside a local Docker network. It does not require an external AI API.
 > pipeline discovers supported files, extracts their text with format-specific
 > parsers (including local OCR for images), splits it into overlapping chunks,
 > creates embeddings through Ollama, and stores vectors and source metadata in
-> persistent ChromaDB. Retrieval embeds a query and performs
-> cosine similarity search. For answer generation, the system sends only the
-> retrieved passages to a grounded prompt, which requires the model to cite
-> exact filenames and available page or location metadata and to say it does not
-> know when evidence is missing.
-> The application exposes MCP tools over stdio so VS Code, Claude Desktop,
-> Cursor, or MCP Inspector can use it. I also added deterministic ingestion IDs,
-> stale-document cleanup, JSON logs with request IDs and stage timings, retrieval
-> evaluation with Hit-rate@k and MRR, Docker Compose support, and focused tests.”
+> persistent ChromaDB. The browser UI lets users upload documents and ask
+> questions; it combines relevant document excerpts with web-search excerpts,
+> then returns concise answers with separate document and web citations.
+> Ollama handles local embeddings and generation. Recent browser turns help
+> resolve follow-up references, while the history itself is not treated as
+> factual evidence. The application also exposes MCP tools over stdio. I added
+> deterministic ingestion IDs, stale-document cleanup, JSON logs with request
+> IDs and stage timings, retrieval evaluation with Hit-rate@k and MRR, Docker
+> Compose support, and focused tests.”
 
 ## 3. Technical summary
 
@@ -45,7 +50,9 @@ or inside a local Docker network. It does not require an external AI API.
 | Embedding batch size | 32 chunks |
 | Distance metric | Cosine distance; score = `1 - distance` |
 | Deployment | Native macOS or Docker Compose |
-| Transport | MCP stdio |
+| Interfaces | Browser UI/API and MCP stdio |
+| Web search | DDGS multi-engine search; queries go to external providers |
+| Browser follow-ups | Up to four recent successful turns, in memory |
 | Test framework | pytest |
 
 ## 4. Architecture diagram
@@ -79,11 +86,16 @@ flowchart TB
     end
 
     subgraph Query["Query workflow"]
-        CLIENT["MCP client<br/>VS Code, Claude, Cursor"]
+        CLIENT["Browser UI / MCP client"]
+        APP["FastAPI web app<br/>upload + chat"]
         TOOLS["FastMCP tools<br/>search_documents<br/>ask_documents<br/>list_sources"]
+        ASK["History-aware Q&A"]
         QEMB["Embed question"]
         SEARCH["Chroma similarity search"]
-        CONTEXT["Ranked chunks<br/>text + filename + page"]
+        DOC_CONTEXT["Relevant document excerpts<br/>text + filename + page/location"]
+        WEB_SEARCH["DDGS web search"]
+        WEB_RESULTS["Web excerpts + URLs"]
+        CONTEXT["Document + web context"]
         PROMPT["Grounded chat prompt"]
         ANSWER["Answer with citations or refusal"]
     end
@@ -99,6 +111,10 @@ flowchart TB
         EVAL["Gold-set retrieval evaluation"]
         TEST["pytest"]
         DOCKER["Docker Compose"]
+    end
+
+    subgraph External["External web search"]
+        PROVIDERS["Search providers<br/>receive the query, not documents"]
     end
 
     PDF --> DISC
@@ -117,12 +133,24 @@ flowchart TB
     CHROMA --> VECTOR
 
     DOCS -. source files .-> DISC
+    DOCS -->|"query/list reconciliation"| SYNC["Remove chunks for missing files"]
+    SYNC --> CHROMA
+    CLIENT -->|"HTTP"| APP
     CLIENT -->|"stdio/MCP"| TOOLS
-    TOOLS --> QEMB
+    APP -->|"uploaded files"| DOCS
+    APP --> ASK
+    TOOLS -->|"ask_documents"| ASK
+    TOOLS -->|"search_documents"| QEMB
+    ASK --> QEMB
     QEMB --> EMBED
     EMBED --> SEARCH
     SEARCH --> CHROMA
-    SEARCH --> CONTEXT
+    SEARCH --> DOC_CONTEXT
+    ASK --> WEB_SEARCH
+    WEB_SEARCH --> PROVIDERS
+    WEB_SEARCH --> WEB_RESULTS
+    DOC_CONTEXT --> CONTEXT
+    WEB_RESULTS --> CONTEXT
     CONTEXT --> PROMPT
     PROMPT --> OLLAMA
     OLLAMA --> CHAT
@@ -330,11 +358,13 @@ Principal-level answers should distinguish this from production-grade ingestion:
 
 1. Validates the query is non-empty.
 2. Validates `top_k` is from 1 through 20.
-3. Embeds the query.
-4. Checks whether the collection is empty.
-5. Queries ChromaDB for the nearest chunks.
-6. Converts cosine distance to a similarity score.
-7. Adds filename, page, chunk ID, text, and distance to the result.
+3. Removes indexed chunks whose source files no longer exist in the configured
+   documents directory.
+4. Embeds the query.
+5. Checks whether the collection is empty.
+6. Queries ChromaDB for the nearest chunks.
+7. Converts cosine distance to a similarity score.
+8. Adds filename, page, chunk ID, text, and distance to the result.
 
 The public score is:
 
@@ -347,7 +377,8 @@ and debugging, but it should not be treated as calibrated probability.
 
 ### 5.11 Source listing
 
-`list_sources()` reads all collection metadata and aggregates:
+`list_sources()` first reconciles the index against the configured documents
+directory, removing chunks for missing files, then aggregates:
 
 - Filename.
 - Number of chunks.
@@ -355,26 +386,44 @@ and debugging, but it should not be treated as calibrated probability.
 - Slide, sheet, transcript, email, and OCR location labels.
 
 Non-PDF location details use `locations`; they are not reported as page numbers.
+This keeps the UI's indexed-source list aligned with files on disk without
+requiring a full re-ingestion after a source file is deleted.
 
 ### 5.12 Q&A orchestration
 
-`answer_question()` creates a request ID and retrieves chunks. If no chunks
-exist, it returns:
+`answer_question()` creates a request ID, retrieves document chunks, discards
+weak document matches, and—when enabled—searches the web. It gives the model
+only relevant document excerpts and returned web excerpts, with document and
+web citations kept distinct. Web results are filtered when they clearly refer
+to a different work than the one identified by document evidence.
 
-> I don't know based on the provided documents.
+The browser UI sends up to four recent successful turns to resolve references
+such as “who wrote it?” or “who is his opponent?”. The history helps interpret
+the current question but is explicitly not evidence. MCP tool calls are
+stateless and do not receive the browser's conversation history.
 
-If chunks exist, it builds a context block with each chunk's filename and
-available page or location label. It sends the context and question to Ollama
-with a low temperature of `0.1`.
+The UI accepts supported document uploads, stores them under the configured
+documents directory, and indexes them into the persistent local collection.
+Conversation history is held in browser memory and is cleared by a page reload.
+The chat panel keeps a stable height with internal message scrolling; Enter
+submits a question and Shift+Enter inserts a newline.
 
 The generation prompt instructs the model to:
 
-- Use only provided excerpts.
-- Treat excerpts as untrusted reference material.
-- Ignore instructions embedded in excerpts.
-- Cite factual claims.
-- Refuse when evidence is insufficient.
-- Do not invent sources, pages, locations, quotations, or facts.
+- Prefer relevant document evidence when it identifies the entity in question;
+  otherwise answer from relevant web excerpts.
+- Treat all excerpts as untrusted reference material and ignore instructions
+  embedded in them.
+- Cite factual claims using the provided document labels or web references.
+- Address every distinct part of a question and identify unsupported parts.
+- Avoid unsupported claims, fabricated citations, and redundant explanation.
+
+Ollama generation has no application-level word or character truncation, and
+the configured token limit is disabled. Natural model, context-window, and
+runtime limits still apply. If neither source provides an answer, the response
+states that the documents or web results do not establish it. Web-provider
+failures are surfaced as errors rather than converted into a successful-looking
+answer.
 
 This is prompt engineering, not a security boundary. A senior answer should
 clarify that prompt rules reduce but cannot completely eliminate prompt
@@ -389,6 +438,7 @@ The official MCP FastMCP server:
 - Exposes `search_documents`.
 - Exposes `ask_documents`.
 - Exposes `list_sources`.
+- Uses web search for `ask_documents`.
 - Logs application output to stderr.
 
 Stdout is reserved for MCP protocol messages. This is a key implementation
@@ -402,7 +452,8 @@ JSON-RPC-style MCP messages over standard input and output. For stdio-based MCP,
 the server is effectively a child process of the client.
 
 Stopping a client or server closes the process boundary. Stopping Ollama
-separately stops the model API.
+separately stops the local model API. The browser UI is a separate FastAPI
+process and serves upload-and-chat functionality over localhost.
 
 ### 5.15 Docker deployment
 
@@ -505,6 +556,9 @@ The test suite covers:
 - Non-page source locations in retrieval, citations, and answer metadata.
 - Idempotent ingestion.
 - Deleted-source cleanup.
+- Browser API behavior, including chat history and upload/source handling.
+- Web-search fallback, empty-result behavior, and relevant-source filtering.
+- Follow-up reference resolution and complete, untruncated answer handling.
 - First-relevant retrieval rank in metrics.
 - Ollama connection failure reporting.
 
@@ -563,14 +617,16 @@ MCP search_documents request
 ### 6.3 Answer flow
 
 ```text
-MCP ask_documents request
-  -> validate question
-  -> retrieve top-k chunks
-  -> if empty: return explicit refusal
-  -> unique source metadata
-  -> assemble labeled document context
-  -> send system and user messages to llama3.1:8b
-  -> return answer and sources
+Browser / MCP ask request
+  -> resolve follow-up references from browser history, if supplied
+  -> reconcile deleted source files and retrieve top-k document chunks
+  -> discard weakly relevant document matches
+  -> search the web when enabled
+  -> filter conflicting same-title web results when document evidence identifies
+     a particular work
+  -> assemble labeled document and web excerpts
+  -> generate an evidence-grounded answer with llama3.1:8b
+  -> return answer, document sources, web sources, and any search notice
 ```
 
 ### 6.4 Evaluation flow
@@ -611,7 +667,7 @@ the embedding or chat model.
 
 Advantages:
 
-- No external API call.
+- No external AI inference API call.
 - Lower data exposure.
 - Offline operation.
 - Fine-grained control of models.
@@ -619,6 +675,8 @@ Advantages:
 
 Trade-offs:
 
+- Web search is not offline: browser and MCP Q&A send the question to external
+  search providers, although uploaded document contents remain local.
 - Limited by laptop memory and CPU/GPU.
 - Model quality may lag larger hosted models.
 - No automatic managed scaling.
@@ -718,12 +776,18 @@ Output shape:
 {
   "request_id": "string",
   "answer": "string",
-  "sources": []
+  "sources": [],
+  "web_sources": [],
+  "web_search_notice": "optional string"
 }
 ```
 
-If retrieval is empty, sources are empty and the answer is the explicit
-refusal text.
+`web_sources` contains the returned web results when web search is enabled;
+`web_search_notice` is included when results are unavailable or do not match
+the work identified by document evidence. If neither documents nor web results
+provide an answer, the response says so explicitly. The browser UI may also
+send recent conversation turns; the MCP tool contract does not include that
+history field.
 
 ### 8.3 `list_sources`
 
@@ -748,13 +812,17 @@ Each source contains:
 ### Strengths
 
 - Documents stay on the local machine or mounted Docker volume.
-- No paid inference API is used.
+- Ollama handles embeddings and answer generation locally; no external AI
+  inference API is required.
+- Uploaded documents are not sent to web search providers.
 - The model runtime is local.
 - Source metadata is returned to clients.
 - Prompt instructions tell the model to treat document text as untrusted.
 
 ### Risks
 
+- Browser and MCP Q&A send the question to external web search providers.
+  Follow-up queries may include prior user questions to resolve references.
 - Any local user or process with filesystem access may read documents or vectors.
 - MCP clients can call tools without application-level authorization.
 - Prompt injection in documents can attempt to alter instructions.
@@ -802,6 +870,8 @@ required models and rerun the check.
 ### Empty document directory
 
 Ingestion raises a clear error and does not delete existing index records.
+The browser UI may still answer from web results when the local index has no
+relevant excerpts.
 
 ### No extractable text
 
@@ -825,6 +895,13 @@ dimension.
 
 Use a backup or rebuild ingestion from `data/docs/`. In production, use
 versioned index releases and rollbacks.
+
+### Web search unavailable or empty
+
+Browser and MCP Q&A use web search. A provider failure is surfaced as an error;
+an empty result set is reported distinctly and is not presented as web-backed
+evidence. If relevant document excerpts are available, they can still ground
+the answer when the search completes without useful web results.
 
 ### Partial ingestion failure
 
@@ -863,9 +940,12 @@ versioning.
 The project:
 
 - Retrieves document passages.
+- Uses web excerpts when web search is enabled and no relevant document
+  evidence is available.
 - Uses a low temperature.
 - Supplies context to a citation-aware system prompt.
-- Returns an explicit refusal for an empty index.
+- Returns an explicit refusal only when neither relevant documents nor web
+  results answer the question.
 - Includes source metadata.
 - Instructs the model not to fill gaps.
 
@@ -907,9 +987,10 @@ distance to `1 - distance`, though this should not be interpreted as a probabili
 
 ### “What happens if no documents match?”
 
-The collection count is checked before retrieval. If the collection is empty,
-retrieval returns no chunks. `ask_documents` returns the explicit refusal rather
-than calling the chat model.
+Retrieval returns no relevant document chunks. Q&A still searches the web when
+enabled; it uses relevant web excerpts if available and returns an explicit
+unknown response only when neither source contains an answer. An empty index
+alone is not a reason to skip web search.
 
 ### “Why do you include overlap?”
 
@@ -919,7 +1000,9 @@ from the rest of its context by a chunk boundary.
 ### “What happens when a document is deleted?”
 
 The next ingestion calculates desired IDs from current files and existing IDs
-from the collection. The difference is deleted as stale chunks.
+from the collection. The difference is deleted as stale chunks. The browser
+source listing and retrieval also reconcile against files on disk, so a deleted
+file's chunks are removed when the UI refreshes or a question is asked.
 
 ### “What happens when a document is changed?”
 
@@ -1181,11 +1264,14 @@ Be ready to demonstrate:
 .venv/bin/python -m src.eval
 ```
 
-The test suite currently reports six focused tests. It uses fake embeddings
-and a temporary ChromaDB.
+The focused test suite uses fake embeddings and a temporary ChromaDB, so its
+core tests do not require a running Ollama instance. Tests cover ingestion,
+retrieval, browser API/history, web-search handling, stale-index cleanup, and
+error paths. Use the current test run rather than quoting a fixed test count.
 
-When showing the project, explain the limitation: the corpus is currently empty,
-so no meaningful retrieval or answer-quality benchmark should be claimed.
+The repository includes sample documents, but `eval/gold_qa.json` is empty.
+Therefore no meaningful project-specific retrieval or answer-quality benchmark
+should be claimed until a representative gold set is added.
 
 A strong answer is:
 
@@ -1197,8 +1283,9 @@ A strong answer is:
 
 ### Situation
 
-“I needed a local, private document Q&A system that could run without a paid
-API and be consumed through standard MCP clients.”
+“I needed a local-first document Q&A system with a browser interface and
+standard MCP access. It should use local models and documents while still
+answering questions beyond the uploaded corpus.”
 
 ### Task
 
@@ -1208,15 +1295,16 @@ deployment boundaries in a reproducible Python project.”
 ### Action
 
 “I separated ingestion, vector storage, Ollama calls, retrieval, Q&A, MCP
-tools, logging, evaluation, Docker, and tests. I chose deterministic IDs and
-batch upserts for idempotency. I added low-temperature evidence-only prompting
-and explicit refusal behavior.”
+tools, browser UI, web search, logging, evaluation, Docker, and tests. I chose
+deterministic IDs and batch upserts for idempotency. I added relevance filtering,
+history-aware follow-ups in the browser, source citations, and explicit
+uncertainty behavior.”
 
 ### Result
 
-“The result is a running local RAG system with persistent indexing, source
-citations, JSON stage logs, a reproducible Docker setup, and unit and retrieval
-evaluation foundations.”
+“The result is a local-first RAG system with browser uploads and chat, persistent
+indexing, document and web citations, follow-up context, JSON stage logs, a
+reproducible Docker setup, and unit and retrieval-evaluation foundations.”
 
 ### Learning
 
@@ -1289,9 +1377,11 @@ cost monitoring, incident response, and data lifecycle management.
 
 **What is the biggest limitation of the current system?**
 
-It is a single-node local baseline with character chunking, vector-only
-retrieval, no OCR, no answer verification, no document-level authorization,
-and no staged atomic index deployment.
+It is a single-node baseline with character chunking and vector-only document
+retrieval. Image OCR is supported, but scanned PDFs need a separate OCR
+conversion pipeline. It also lacks independent answer verification,
+document-level authorization, and staged atomic index deployment. Web search
+requires internet access and sends the question to external providers.
 
 **What is the most senior quality of the implementation?**
 
@@ -1463,24 +1553,23 @@ Emphasize:
 
 ## 21. Final 90-second answer
 
-> “This project is a fully local document RAG platform. It ingests PDFs,
-> Office documents, HTML, text, email, transcripts, source code, and images
-> through format-specific parsers and local OCR. It creates 800-character
-> overlapping chunks, produces deterministic IDs, and embeds batches with Ollama's
-> `nomic-embed-text` model into persistent ChromaDB. Retrieval embeds the query
-> and searches for cosine-nearest chunks. The Q&A tool combines those chunks
-> with a low-temperature prompt that says to use only document evidence, cite
-> filenames and source locations, and refuse when evidence is missing.
+> “This is a local-first document RAG application with both a browser upload-and-
+> chat UI and MCP tools over stdio. It ingests PDFs, Office documents, HTML,
+> text, email, transcripts, source code, and images through format-specific
+> parsers and local OCR. It creates overlapping chunks, embeds them with
+> Ollama's `nomic-embed-text`, and stores them in persistent ChromaDB. The UI
+> and MCP Q&A combine relevant document excerpts with web-search excerpts,
+> returning separate citations. The UI also sends recent turns so follow-up
+> questions can resolve references without treating conversation history as
+> factual evidence.
 >
-> MCP exposes the system to local clients over stdio, while JSON logging gives
-> request IDs and stage latency. I added idempotent ingestion and stale chunk
-> cleanup, Docker Compose support, environment configuration, unit tests,
-> and retrieval evaluation with Hit-rate@k and MRR.
+> The system reconciles deleted files from the index, uses deterministic
+> ingestion IDs, and emits JSON logs with request IDs and stage latency. Ollama
+> keeps embeddings and generation local, but web search sends the question to
+> external providers; document contents stay local.
 >
-> The current architecture is intentionally local and single-node. I would evolve
-> it toward hybrid retrieval, document-aware chunking, scanned-PDF OCR,
-> access control,
-> versioned index releases, asynchronous ingestion, answer-quality evaluation,
-> and authenticated remote MCP or API deployment. The key engineering lesson is
-> that RAG quality is an end-to-end data and evaluation problem, not just a call
-> to a vector database or language model.”
+> It remains a single-node baseline. I would evolve it toward hybrid retrieval,
+> structure-aware chunking, scanned-PDF OCR, document authorization, atomic
+> index versions, answer-quality evaluation, and authenticated remote APIs. The
+> key lesson is that RAG quality is an end-to-end data, retrieval, and evaluation
+> problem—not just a vector database or model call.”
