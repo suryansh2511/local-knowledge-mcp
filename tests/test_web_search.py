@@ -112,7 +112,7 @@ def test_search_web_falls_back_to_backend_when_auto_has_no_results(
                 raise web_search.DDGSException("No results found.")
             return [
                 {
-                    "title": "Array basics",
+                    "title": "Array (data structure) basics",
                     "href": "https://example.com/arrays",
                     "body": "Arrays store values accessed by index.",
                 }
@@ -123,7 +123,45 @@ def test_search_web_falls_back_to_backend_when_auto_has_no_results(
     results = web_search.search_web("what is an array")
 
     assert calls == ["auto", "yahoo"]
-    assert results[0].title == "Array basics"
+    assert results[0].title == "Array (data structure) basics"
+
+
+def test_array_definition_search_filters_tangential_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    class ArrayDefinitionDDGS:
+        def __init__(self, *, timeout: int) -> None:
+            assert timeout == 10
+
+        def text(self, query: str, **kwargs: object) -> list[dict[str, str]]:
+            del kwargs
+            calls.append(query)
+            return [
+                {
+                    "title": "Ankara",
+                    "href": "https://example.com/ankara",
+                    "body": "Ankara is the capital of Turkey.",
+                },
+                {
+                    "title": "Stride of an array",
+                    "href": "https://example.com/stride",
+                    "body": "Stride describes memory access.",
+                },
+                {
+                    "title": "Array (data structure)",
+                    "href": "https://example.com/array",
+                    "body": "An array is a data structure that stores indexed elements.",
+                },
+            ]
+
+    monkeypatch.setattr(web_search, "DDGS", ArrayDefinitionDDGS)
+
+    results = web_search.search_web("What is an array?")
+
+    assert calls == ["array data structure"]
+    assert [result.title for result in results] == ["Array (data structure)"]
 
 
 def test_search_web_retries_a_simplified_query_when_exact_query_has_no_results(

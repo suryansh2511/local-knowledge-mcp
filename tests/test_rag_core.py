@@ -322,6 +322,59 @@ def test_answer_question_uses_web_when_retrieved_documents_are_irrelevant(
     assert response["web_sources"] == [web_result.as_dict()]
 
 
+def test_clarification_resolves_previous_array_question(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src import qa
+    from src.web_search import WebSearchResult
+
+    queries: list[str] = []
+    captured_messages: list[dict[str, str]] = []
+    web_result = WebSearchResult(
+        reference=1,
+        title="Array (data structure)",
+        url="https://example.com/array",
+        snippet="An array is a data structure that stores indexed elements.",
+    )
+
+    def fake_retrieve(query: str, **kwargs: object) -> list[RetrievedChunk]:
+        del kwargs
+        queries.append(query)
+        return []
+
+    def fake_search(query: str) -> list[WebSearchResult]:
+        queries.append(query)
+        return [web_result]
+
+    def fake_generate_chat(
+        messages: Sequence[Mapping[str, str]],
+        request_id: str,
+    ) -> str:
+        del request_id
+        captured_messages.extend(dict(message) for message in messages)
+        return "An array is a data structure that stores indexed elements [web 1]."
+
+    monkeypatch.setattr(qa, "retrieve", fake_retrieve)
+    monkeypatch.setattr(qa, "search_web", fake_search)
+    monkeypatch.setattr(qa, "generate_chat", fake_generate_chat)
+
+    response = qa.answer_question(
+        "I am talking about array data structure",
+        include_web=True,
+        history=[
+            ("user", "What is an array?"),
+            ("assistant", "I don't know based on the provided documents or web results."),
+        ],
+    )
+
+    assert queries == ["What is array data structure"] * 2
+    assert "Question:\nWhat is array data structure" in captured_messages[-1]["content"]
+    assert "User clarification:\nI am talking about array data structure" in (
+        captured_messages[-1]["content"]
+    )
+    assert response["web_sources"] == [web_result.as_dict()]
+
+
 def test_answer_question_prioritizes_document_identity_over_same_title_web_result(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

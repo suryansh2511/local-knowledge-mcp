@@ -37,8 +37,19 @@
       .empty { margin: auto; max-width: 330px; color: #7a869c; text-align: center; line-height: 1.6; }
       .message { max-width: 88%; padding: 12px 14px; border-radius: 13px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
       .user { align-self: flex-end; background: #4359d8; color: white; }
-      .assistant { align-self: flex-start; background: #f0f3fa; }
+      .assistant { position: relative; align-self: flex-start; padding-top: 44px; background: #f0f3fa; }
+      .code-block { max-width: 100%; margin: 10px 0; padding: 12px; overflow-x: auto; border-radius: 8px; background: #172033; color: #f4f6fb; white-space: pre; }
+      .code-block code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; }
+      .copy-response { position: absolute; top: 10px; right: 10px; display: grid; width: 34px; height: 34px; place-items: center; padding: 0; border-radius: 50%; background: #26272b; color: #f4f6fb; }
+      .copy-response:hover { background: #38393e; }
+      .copy-response:focus-visible { outline: 2px solid #aebaf8; outline-offset: 2px; }
+      .copy-response svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8; }
+      .copy-response[data-copy-status] svg { display: none; }
+      .copy-response[data-copy-status="copied"]::after { content: "✓"; font-size: 1.1rem; }
+      .copy-response[data-copy-status="failed"]::after { content: "!"; font-size: 1.1rem; }
       .sources { margin-top: 9px; color: #65728a; font-size: 0.82rem; }
+      .sources summary { cursor: pointer; }
+      .citation-source-list { display: grid; gap: 4px; margin: 6px 0 0; padding-left: 1.5rem; }
       form.ask { display: flex; gap: 10px; border-top: 1px solid #e8ebf2; padding-top: 16px; }
       textarea { min-height: 46px; max-height: 130px; flex: 1; resize: vertical; border: 1px solid #d5dceb; border-radius: 10px; padding: 11px 12px; font: inherit; }
       textarea:focus, input:focus { outline: 2px solid #aebaf8; outline-offset: 1px; }
@@ -124,40 +135,115 @@
         }
       }
 
+      function renderAnswer(container, text) {
+        const codeBlockPattern = /```[^\n]*\n([\s\S]*?)```/g;
+        let lastIndex = 0;
+        let match;
+        while ((match = codeBlockPattern.exec(text)) !== null) {
+          container.append(document.createTextNode(text.slice(lastIndex, match.index)));
+          const pre = document.createElement("pre");
+          pre.className = "code-block";
+          const code = document.createElement("code");
+          code.textContent = match[1].replace(/\n$/, "");
+          pre.append(code);
+          container.append(pre);
+          lastIndex = codeBlockPattern.lastIndex;
+        }
+        container.append(document.createTextNode(text.slice(lastIndex)));
+      }
+
       function addMessage(text, kind, sources = [], webSources = [], notice = "") {
         messages.querySelector(".empty")?.remove();
         const wrapper = document.createElement("div");
         wrapper.className = `message ${kind}`;
-        wrapper.textContent = text;
+        const answer = document.createElement("div");
+        answer.className = "answer";
+        renderAnswer(answer, text);
+        wrapper.append(answer);
+        if (kind === "assistant") {
+          const copyButton = document.createElement("button");
+          copyButton.className = "copy-response";
+          copyButton.type = "button";
+          copyButton.setAttribute("aria-label", "Copy response");
+          copyButton.title = "Copy response";
+          const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+          icon.setAttribute("viewBox", "0 0 24 24");
+          icon.setAttribute("aria-hidden", "true");
+          icon.setAttribute("focusable", "false");
+          const back = document.createElementNS("http://www.w3.org/2000/svg", "path");
+          back.setAttribute("d", "M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h3");
+          const front = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+          front.setAttribute("x", "8");
+          front.setAttribute("y", "8");
+          front.setAttribute("width", "13");
+          front.setAttribute("height", "13");
+          front.setAttribute("rx", "2");
+          icon.append(back, front);
+          copyButton.append(icon);
+          copyButton.addEventListener("click", async () => {
+            try {
+              await navigator.clipboard.writeText(text);
+              copyButton.dataset.copyStatus = "copied";
+              copyButton.setAttribute("aria-label", "Response copied");
+              copyButton.title = "Copied";
+            } catch (error) {
+              copyButton.dataset.copyStatus = "failed";
+              copyButton.setAttribute("aria-label", "Copy failed");
+              copyButton.title = error instanceof Error
+                ? error.message
+                : "Clipboard access was denied.";
+            }
+            window.setTimeout(() => {
+              delete copyButton.dataset.copyStatus;
+              copyButton.setAttribute("aria-label", "Copy response");
+              copyButton.title = "Copy response";
+            }, 1500);
+          });
+          wrapper.append(copyButton);
+        }
         if (sources.length || webSources.length || notice) {
           const citationList = document.createElement("div");
           citationList.className = "sources";
           if (sources.length) {
-            const documentCitations = document.createElement("div");
-            documentCitations.textContent = `Documents: ${sources.map(source => {
+            const documentCitations = document.createElement("details");
+            const summary = document.createElement("summary");
+            summary.textContent = `Documents (${sources.length})`;
+            documentCitations.append(summary);
+            const sourceList = document.createElement("ol");
+            sourceList.className = "citation-source-list";
+            sources.forEach(source => {
               const location = source.location || (source.page ? `p. ${source.page}` : "");
-              return location ? `${source.filename}, ${location}` : source.filename;
-            }).join("; ")}`;
+              const item = document.createElement("li");
+              item.textContent = location ? `${source.filename}, ${location}` : source.filename;
+              sourceList.append(item);
+            });
+            documentCitations.append(sourceList);
             citationList.append(documentCitations);
           }
           if (webSources.length) {
-            const webCitations = document.createElement("div");
-            webCitations.append(document.createTextNode("Web: "));
-            webSources.forEach((source, index) => {
-              if (index) webCitations.append(document.createTextNode("; "));
+            const webCitations = document.createElement("details");
+            const summary = document.createElement("summary");
+            summary.textContent = `Web sources (${webSources.length})`;
+            webCitations.append(summary);
+            const sourceList = document.createElement("ol");
+            sourceList.className = "citation-source-list";
+            webSources.forEach(source => {
               const link = document.createElement("a");
-              link.textContent = `[web ${source.reference}] ${source.title}`;
               try {
                 const url = new URL(source.url);
                 if (url.protocol !== "http:" && url.protocol !== "https:") return;
+                link.textContent = url.hostname;
                 link.href = url.href;
                 link.target = "_blank";
                 link.rel = "noopener noreferrer";
-                webCitations.append(link);
+                const item = document.createElement("li");
+                item.append(link);
+                sourceList.append(item);
               } catch {
-                webCitations.append(document.createTextNode(source.title));
+                return;
               }
             });
+            webCitations.append(sourceList);
             citationList.append(webCitations);
           }
           if (notice) {

@@ -13,10 +13,34 @@ MAX_WEB_RESULTS = 5
 SEARCH_BACKENDS = ("auto", "yahoo")
 
 
+def _is_array_data_structure_question(query: str) -> bool:
+    normalized = re.sub(r"[^\w\s-]", " ", query.casefold())
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    return bool(
+        re.search(r"\barray\s+data\s+structure\b", normalized)
+        or re.fullmatch(
+            r"(?:what\s+is\s+(?:an?\s+)?array|define\s+(?:an?\s+)?array)",
+            normalized,
+        )
+    )
+
+
+def _is_array_data_structure_result(result: dict[str, object]) -> bool:
+    result_text = f"{result.get('title', '')} {result.get('body', '')}".casefold()
+    return bool(
+        re.search(r"\barray\b", result_text)
+        and re.search(r"\bdata[- ]structure\b", result_text)
+    )
+
+
 def _query_variants(query: str) -> list[str]:
-    variants = [query]
     normalized = re.sub(r"[^\w\s-]", " ", query)
     normalized = re.sub(r"\s+", " ", normalized).strip()
+    variants = (
+        ["array data structure", query]
+        if _is_array_data_structure_question(query)
+        else [query]
+    )
     simplified = re.sub(
         r"^(?:what|who|where|when|why|how)\s+(?:is|are|was|were|does|do|did)\s+",
         "",
@@ -70,6 +94,12 @@ def search_web(query: str) -> list[WebSearchResult]:
                 if str(error) != "No results found.":
                     errors.append(f"{backend}: {error}")
                 continue
+            if _is_array_data_structure_question(cleaned_query):
+                results = [
+                    result
+                    for result in results
+                    if _is_array_data_structure_result(result)
+                ]
             if results:
                 break
         if results:

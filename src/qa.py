@@ -50,9 +50,13 @@ evidence; do not use them to corroborate a person's identity or role. Do not con
 similar names or reveal personal contact details. Use conversation history only to resolve
 references; it is not evidence for factual claims. Address every distinct part of the question.
 If the excerpts support only some parts, answer those parts and state what cannot be determined.
-Be concise and direct: do not add an introduction, summarize sources individually, repeat the
-answer in a conclusion, or include unrelated details. Do not omit requested details or truncate the
-response."""
+Every factual claim must be directly supported by an excerpt; source titles and URLs alone are not
+evidence. If excerpts mention only a related subtopic without answering the question, treat them as
+insufficient. For technical concepts, distinguish general definitions from properties that vary by
+language or implementation; do not present details such as contiguity, fixed size, or type
+homogeneity as universal unless the excerpts explicitly support them. Be concise and direct: do not
+add an introduction, summarize sources individually, repeat the answer in a conclusion, or include
+unrelated details. Do not omit requested details or truncate the response."""
 
 _WORK_TYPE_TERMS = {
     "life_writing": {"autobiography", "biography", "memoir"},
@@ -82,6 +86,16 @@ def _is_linkedin_follow_up(question: str) -> bool:
     )
 
 
+def _clarification_topic(question: str) -> str | None:
+    match = re.match(
+        r"^\s*(?:i\s+mean|i\s+meant|i\s+am\s+talking\s+about|i'm\s+talking\s+about|"
+        r"i\s+am\s+referring\s+to|i'm\s+referring\s+to)\s+(.+?)\s*[?.!]*$",
+        question,
+        re.IGNORECASE,
+    )
+    return match.group(1).strip() if match else None
+
+
 def _previous_person_subject(history: Sequence[tuple[str, str]]) -> str | None:
     for role, content in reversed(history):
         if role != "user":
@@ -103,6 +117,28 @@ def _contextualized_question(
     question: str,
     history: Sequence[tuple[str, str]],
 ) -> str:
+    clarification = _clarification_topic(question)
+    if clarification:
+        previous_question = next(
+            (
+                content.strip()
+                for role, content in reversed(history)
+                if role == "user" and content.strip()
+            ),
+            None,
+        )
+        if previous_question:
+            question_prefix = re.match(
+                r"^\s*((?:what|who|where|when|why|how)\s+"
+                r"(?:is|are|was|were|does|do|did)\s+)(?:(?:a|an|the)\s+)?",
+                previous_question,
+                re.IGNORECASE,
+            )
+            if question_prefix:
+                return f"{question_prefix.group(1)}{clarification}"
+            return f"{previous_question} {clarification}"
+        return question
+
     words = question.casefold().split()
     has_reference = bool(
         re.search(
@@ -405,12 +441,18 @@ def answer_question(
         context_sections.append(f"Document excerpts:\n{document_context}")
     if web_context:
         context_sections.append(f"Web search excerpts:\n{web_context}")
-    question_context = f"Question:\n{question}"
+    is_clarification = _clarification_topic(question) is not None
+    question_context = (
+        f"Question:\n{contextual_question if is_clarification else question}"
+    )
     if contextual_question != question:
-        question_context += (
-            "\n\nReference-resolved search query (context only, not evidence):\n"
-            f"{contextual_question}"
-        )
+        if is_clarification:
+            question_context += f"\n\nUser clarification:\n{question}"
+        else:
+            question_context += (
+                "\n\nReference-resolved search query (context only, not evidence):\n"
+                f"{contextual_question}"
+            )
     generated_answer = generate_chat(
         [
             {
