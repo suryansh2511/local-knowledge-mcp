@@ -10,7 +10,7 @@ from ddgs import DDGS
 from ddgs.exceptions import DDGSException
 
 MAX_WEB_RESULTS = 5
-SEARCH_BACKENDS = ("auto", "yahoo")
+SEARCH_BACKENDS = ("google",)
 
 
 def _is_array_data_structure_question(query: str) -> bool:

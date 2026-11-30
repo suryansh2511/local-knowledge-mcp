@@ -56,7 +56,8 @@ insufficient. For technical concepts, distinguish general definitions from prope
 language or implementation; do not present details such as contiguity, fixed size, or type
 homogeneity as universal unless the excerpts explicitly support them. Be concise and direct: do not
 add an introduction, summarize sources individually, repeat the answer in a conclusion, or include
-unrelated details. Do not omit requested details or truncate the response."""
+unrelated details. Do not include a separate Sources or References section; citations are returned
+separately. Do not omit requested details or truncate the response."""
 
 _WORK_TYPE_TERMS = {
     "life_writing": {"autobiography", "biography", "memoir"},
@@ -94,6 +95,30 @@ def _clarification_topic(question: str) -> str | None:
         re.IGNORECASE,
     )
     return match.group(1).strip() if match else None
+
+
+def _strip_duplicate_web_sources(
+    answer: str,
+    web_sources: Sequence[WebSearchResult],
+) -> str:
+    if not web_sources:
+        return answer
+
+    references = {
+        f"[web {source.reference}]".casefold()
+        for source in web_sources
+    }
+    lines = answer.splitlines()
+    for index, line in enumerate(lines):
+        if not re.fullmatch(r"\s*(?:sources|references)\s*:?\s*", line, re.IGNORECASE):
+            continue
+        entries = [entry.casefold() for entry in lines[index + 1 :] if entry.strip()]
+        if entries and all(
+            any(reference in entry for reference in references)
+            for entry in entries
+        ):
+            return "\n".join(lines[:index]).rstrip()
+    return answer
 
 
 def _previous_person_subject(history: Sequence[tuple[str, str]]) -> str | None:
@@ -466,7 +491,10 @@ def answer_question(
         ],
         request_id=request_id,
     )
-    answer = generated_answer.strip()
+    answer = _strip_duplicate_web_sources(
+        generated_answer.strip(),
+        web_results,
+    )
     response = {
         "request_id": request_id,
         "answer": answer,

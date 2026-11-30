@@ -167,8 +167,8 @@ python -m src.web_ui
 
 Open [http://127.0.0.1:8000](http://127.0.0.1:8000) to upload up to ten
 supported documents at a time (25 MB per file), index them, and ask questions
-with source citations. Each chat question also uses DDGS multi-engine web
-search and includes up to five web excerpts; web citations link to their result
+with source citations. Each chat question also uses Google web search through
+DDGS and includes up to five web excerpts; web citations link to their result
 pages and are shown separately from local document citations. The query may be
 sent to multiple external search providers; uploaded documents remain local.
 The source list and retrieval reconcile the index with files on disk, so deleting

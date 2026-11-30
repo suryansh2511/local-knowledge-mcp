@@ -322,6 +322,42 @@ def test_answer_question_uses_web_when_retrieved_documents_are_irrelevant(
     assert response["web_sources"] == [web_result.as_dict()]
 
 
+def test_answer_question_removes_duplicate_generated_web_source_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src import qa
+    from src.web_search import WebSearchResult
+
+    web_results = [
+        WebSearchResult(
+            reference=1,
+            title="Array (data structure)",
+            url="https://example.com/array",
+            snippet="An array is a data structure that stores indexed elements.",
+        ),
+        WebSearchResult(
+            reference=2,
+            title="Array basics",
+            url="https://example.com/array-basics",
+            snippet="Arrays store elements by index.",
+        ),
+    ]
+    generated_answer = (
+        "An array stores indexed elements [web 1].\n\n"
+        "Sources:\n"
+        "* [web 1] Array (data structure)\n"
+        "* [web 2] Array basics"
+    )
+    monkeypatch.setattr(qa, "retrieve", lambda *args, **kwargs: [])
+    monkeypatch.setattr(qa, "search_web", lambda query: web_results)
+    monkeypatch.setattr(qa, "generate_chat", lambda *args, **kwargs: generated_answer)
+
+    response = qa.answer_question("What is an array?", include_web=True)
+
+    assert response["answer"] == "An array stores indexed elements [web 1]."
+    assert response["web_sources"] == [source.as_dict() for source in web_results]
+
+
 def test_clarification_resolves_previous_array_question(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

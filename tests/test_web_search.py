@@ -6,7 +6,7 @@ from src import web_search
 from src.web_search import WebSearchError
 
 
-def test_search_web_uses_multi_engine_search_and_normalizes_results(
+def test_search_web_uses_google_and_normalizes_results(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[tuple[str, dict[str, object]]] = []
@@ -44,7 +44,7 @@ def test_search_web_uses_multi_engine_search_and_normalizes_results(
             "backup retention",
             {
                 "max_results": 5,
-                "backend": "auto",
+                "backend": "google",
                 "safesearch": "moderate",
             },
         )
@@ -74,7 +74,7 @@ def test_search_web_surfaces_provider_errors(
 
     with pytest.raises(
         WebSearchError,
-        match="Web search failed: auto: Search provider unavailable",
+        match="Web search failed: google: Search provider unavailable",
     ):
         web_search.search_web("question")
 
@@ -95,12 +95,12 @@ def test_search_web_treats_no_results_as_empty(
     assert web_search.search_web("question") == []
 
 
-def test_search_web_falls_back_to_backend_when_auto_has_no_results(
+def test_search_web_uses_google_backend(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[str] = []
 
-    class FallbackDDGS:
+    class GoogleDDGS:
         def __init__(self, *, timeout: int) -> None:
             assert timeout == 10
 
@@ -108,8 +108,6 @@ def test_search_web_falls_back_to_backend_when_auto_has_no_results(
             del query
             backend = str(kwargs["backend"])
             calls.append(backend)
-            if backend == "auto":
-                raise web_search.DDGSException("No results found.")
             return [
                 {
                     "title": "Array (data structure) basics",
@@ -118,11 +116,11 @@ def test_search_web_falls_back_to_backend_when_auto_has_no_results(
                 }
             ]
 
-    monkeypatch.setattr(web_search, "DDGS", FallbackDDGS)
+    monkeypatch.setattr(web_search, "DDGS", GoogleDDGS)
 
     results = web_search.search_web("what is an array")
 
-    assert calls == ["auto", "yahoo"]
+    assert calls == ["google"]
     assert results[0].title == "Array (data structure) basics"
 
 
@@ -191,8 +189,7 @@ def test_search_web_retries_a_simplified_query_when_exact_query_has_no_results(
     results = web_search.search_web("what is 'rich dad, poor dad' book about?")
 
     assert calls == [
-        ("what is 'rich dad, poor dad' book about?", "auto"),
-        ("what is 'rich dad, poor dad' book about?", "yahoo"),
-        ("rich dad poor dad", "auto"),
+        ("what is 'rich dad, poor dad' book about?", "google"),
+        ("rich dad poor dad", "google"),
     ]
     assert results[0].title == "Rich Dad Poor Dad"
